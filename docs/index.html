@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>美股雷达 · QQQ / SP500 / IWM</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: #243044;
+      --fg: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-soft: rgba(59, 130, 246, 0.16);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.15);
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, 0.14);
+      --purple: #a855f7;
+      --purple-soft: rgba(168, 85, 247, 0.15);
+      --red: #ef4444;
+      --teal: #14b8a6;
+      --teal-soft: rgba(20, 184, 166, 0.15);
+    }
+    html.light {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-2: #e2e8f0;
+      --border: #dbe3ee;
+      --fg: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-soft: rgba(37, 99, 235, 0.12);
+      --green: #16a34a;
+      --green-soft: rgba(22, 163, 74, 0.12);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --cyan: #0284c7;
+      --cyan-soft: rgba(2, 132, 199, 0.12);
+      --purple: #9333ea;
+      --purple-soft: rgba(147, 51, 234, 0.12);
+      --red: #dc2626;
+      --teal: #0d9488;
+      --teal-soft: rgba(13, 148, 136, 0.12);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0;
+      background: var(--bg); color: var(--fg);
+      font-family: system-ui, -apple-system, "Roboto", "Segoe UI", sans-serif;
+      font-size: 14px;
+      overscroll-behavior-y: contain;
+    }
+    .app-shell {
+      max-width: 720px;
+      margin: 0 auto;
+      min-height: 100dvh;
+      padding-bottom: calc(74px + env(safe-area-inset-bottom));
+    }
+    /* Sticky App Bar */
+    .topbar {
+      position: sticky; top: 0; z-index: 30;
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .brand { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .brand-row { display: flex; align-items: center; gap: 8px; }
+    .brand h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+    .meta-line { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .icon-btn {
+      height: 34px; padding: 0 10px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--fg);
+      font-size: 12px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .icon-btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    /* Main Content */
+    .content { padding: 12px 12px 20px; display: flex; flex-direction: column; gap: 10px; }
+    .chip-strip {
+      display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px;
+      scrollbar-width: none;
+    }
+    .chip-strip::-webkit-scrollbar { display: none; }
+    .chip {
+      flex: 0 0 auto; padding: 7px 12px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+      font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    }
+    .chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .seg-bar {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px;
+      background: var(--surface); border: 1px solid var(--border);
+      padding: 4px; border-radius: 12px;
+    }
+    .seg-btn {
+      padding: 6px 4px; border: none; border-radius: 8px;
+      background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .seg-btn.active { background: var(--surface-2); color: var(--fg); }
+    .section-meta {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; color: var(--muted); padding: 0 2px;
+    }
+    /* Stock Card */
+    .card-list { display: flex; flex-direction: column; gap: 9px; }
+    .stock-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      padding: 13px 14px; cursor: pointer;
+      transition: transform 0.08s ease, border-color 0.15s ease;
+    }
+    .stock-card:active { transform: scale(0.988); border-color: var(--primary); }
+    .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .ticker-wrap { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .ticker { font-size: 17px; font-weight: 800; letter-spacing: 0.01em; }
+    .star-btn {
+      background: transparent; border: none; padding: 2px 4px; font-size: 18px; line-height: 1;
+      cursor: pointer; color: var(--muted);
+    }
+    .star-btn.starred { color: #f59e0b; }
+    .price-col { text-align: right; font-variant-numeric: tabular-nums; }
+    .price { font-size: 16px; font-weight: 700; }
+    .score-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 44px; padding: 2px 8px; border-radius: 999px;
+      font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums;
+      margin-top: 2px;
+    }
+    .badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .pill {
+      display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+      font-size: 11px; font-weight: 600; border: 1px solid var(--border);
+      background: var(--bg); color: var(--muted);
+    }
+    .p-green { background: var(--green-soft); color: var(--green); border-color: transparent; }
+    .p-cyan { background: var(--cyan-soft); color: var(--cyan); border-color: transparent; }
+    .p-amber { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+    .p-purple { background: var(--purple-soft); color: var(--purple); border-color: transparent; }
+    .p-teal { background: var(--teal-soft); color: var(--teal); border-color: transparent; }
+    .p-primary { background: var(--primary-soft); color: var(--primary); border-color: transparent; }
+    .metrics-row {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+      margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+    .metric { display: flex; flex-direction: column; gap: 2px; }
+    .metric .lbl { font-size: 10px; color: var(--muted); }
+    .metric .val { font-size: 13px; font-weight: 700; }
+    .wave-line {
+      margin-top: 8px; font-size: 11px; font-family: ui-monospace, monospace;
+      color: var(--cyan); background: var(--bg); border-radius: 8px;
+      padding: 5px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    /* Wave Grid */
+    .wave-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .wave-tile {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 12px; cursor: pointer; display: flex; flex-direction: column; gap: 4px;
+    }
+    .wave-tile.active { border-color: var(--primary); background: var(--primary-soft); }
+    .wave-tile .w-title { font-size: 13px; font-weight: 700; }
+    .wave-tile .w-cnt { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .wave-tile .w-sub { font-size: 11px; color: var(--muted); }
+    /* Search / Filter Box */
+    .filter-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      padding: 12px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .input, .select {
+      width: 100%; height: 40px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--fg);
+      padding: 0 12px; font-size: 15px; outline: none;
+    }
+    .input:focus, .select:focus { border-color: var(--primary); }
+    .filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .range-row { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+    .range-row input[type=range] { flex: 1; accent-color: var(--primary); }
+    /* Bottom Nav (Material 3 style) */
+    .bottom-nav {
+      position: fixed; bottom: 0; left: 0; right: 0; z-index: 40;
+      background: color-mix(in srgb, var(--surface) 94%, transparent);
+      backdrop-filter: blur(14px);
+      border-top: 1px solid var(--border);
+      padding: 6px 8px calc(8px + env(safe-area-inset-bottom));
+    }
+    .nav-inner {
+      max-width: 720px; margin: 0 auto;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+    }
+    .nav-item {
+      border: none; background: transparent; color: var(--muted);
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      padding: 4px 0; cursor: pointer; font-size: 11px; font-weight: 600;
+    }
+    .nav-pill {
+      width: 54px; height: 28px; border-radius: 999px;
+      display: flex; align-items: center; justify-content: center; font-size: 16px;
+      transition: background 0.15s;
+    }
+    .nav-item.active { color: var(--fg); }
+    .nav-item.active .nav-pill { background: var(--primary-soft); color: var(--primary); }
+    /* Bottom Sheet Modal */
+    .sheet-bg {
+      display: none; position: fixed; inset: 0; z-index: 60;
+      background: rgba(0, 0, 0, 0.58); backdrop-filter: blur(3px);
+      align-items: flex-end; justify-content: center;
+    }
+    .sheet-bg.open { display: flex; }
+    .sheet {
+      width: 100%; max-width: 640px; max-height: 88dvh; overflow-y: auto;
+      background: var(--surface); border-top: 1px solid var(--border);
+      border-radius: 22px 22px 0 0;
+      padding: 10px 16px calc(20px + env(safe-area-inset-bottom));
+      animation: slideUp 0.18s ease-out;
+    }
+    @keyframes slideUp { from { transform: translateY(40px); opacity: 0.6; } to { transform: translateY(0); opacity: 1; } }
+    .handle { width: 40px; height: 4px; border-radius: 99px; background: var(--border); margin: 0 auto 12px; }
+    .cta-btn {
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      width: 100%; height: 44px; border-radius: 12px;
+      background: var(--primary); color: #fff; font-weight: 700; font-size: 14px;
+      text-decoration: none; border: none; cursor: pointer; margin-top: 14px;
+    }
+    .bar-track { height: 7px; border-radius: 99px; background: var(--surface-2); overflow: hidden; margin-top: 5px; }
+    .bar-fill { height: 100%; border-radius: 99px; }
+    .load-more {
+      width: 100%; height: 42px; border-radius: 12px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--fg);
+      font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .toast {
+      position: fixed; left: 50%; bottom: 86px; transform: translateX(-50%);
+      background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: 999px;
+      font-size: 12px; font-weight: 600; z-index: 80; opacity: 0; pointer-events: none;
+      transition: opacity 0.2s;
+    }
+    .toast.show { opacity: 1; }
+    .empty { text-align: center; padding: 40px 16px; color: var(--muted); font-size: 13px; }
+    .c-green { color: var(--green); } .c-red { color: var(--red); } .c-amber { color: var(--amber); } .c-cyan { color: var(--cyan); }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top App Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-row">
+          <h1>美股雷达</h1>
+          <span id="datePill" class="pill p-primary">加载中...</span>
+        </div>
+        <div id="metaLine" class="meta-line">QQQ + S&amp;P 500 + IWM · 波浪浪型 + 周线共振</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button id="installBtn" class="icon-btn primary" style="display:none;">安装App</button>
+        <button id="refreshBtn" class="icon-btn" title="刷新最新收盘数据">↻</button>
+        <button id="themeBtn" class="icon-btn" title="切换深浅主题">☀</button>
+      </div>
+    </header>
+
+    <!-- Dynamic Tab View -->
+    <main id="mainContent" class="content">
+      <div class="empty">正在加载最新收盘扫描数据...</div>
+    </main>
+  </div>
+
+  <!-- Bottom Navigation -->
+  <nav class="bottom-nav">
+    <div class="nav-inner">
+      <button class="nav-item active" data-tab="top">
+        <div class="nav-pill">🔥</div>
+        <span>精选榜</span>
+      </button>
+      <button class="nav-item" data-tab="waves">
+        <div class="nav-pill">🌊</div>
+        <span>浪型雷达</span>
+      </button>
+      <button class="nav-item" data-tab="watchlist">
+        <div class="nav-pill">★</div>
+        <span>我的自选</span>
+      </button>
+      <button class="nav-item" data-tab="search">
+        <div class="nav-pill">⌕</div>
+        <span>全市场</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Bottom Sheet Detail Drawer -->
+  <div id="sheetBg" class="sheet-bg" onclick="if(event.target===this)closeSheet()">
+    <div id="sheetBody" class="sheet"></div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const LS_WATCH_KEY = 'us_screener_watchlist_v1';
+    const LS_THEME_KEY = 'us_screener_theme_v1';
+
+    const state = {
+      data: null,
+      items: [],
+      tab: 'top',
+      topPreset: 'ALL',
+      topSource: 'ALL',
+      topLimit: 40,
+      waveKey: 'W3',
+      waveWeeklyOnly: false,
+      waveLimit: 40,
+      searchQ: '',
+      searchSrc: 'ALL',
+      searchWk: 'ALL',
+      searchWv: 'ALL',
+      searchMinScore: 0,
+      searchSort: 'sc',
+      searchLimit: 40,
+      watchlist: new Set()
+    };
+
+    let deferredPrompt = null;
+
+    function initTheme() {
+      const saved = localStorage.getItem(LS_THEME_KEY);
+      if (saved === 'light') document.documentElement.classList.add('light');
+      updateThemeBtn();
+    }
+    function updateThemeBtn() {
+      const isLight = document.documentElement.classList.contains('light');
+      document.getElementById('themeBtn').textContent = isLight ? '🌙' : '☀';
+      document.querySelector('meta[name="theme-color"]').setAttribute('content', isLight ? '#f1f5f9' : '#0b1120');
+    }
+    document.getElementById('themeBtn').addEventListener('click', () => {
+      document.documentElement.classList.toggle('light');
+      localStorage.setItem(LS_THEME_KEY, document.documentElement.classList.contains('light') ? 'light' : 'dark');
+      updateThemeBtn();
+    });
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.remove('show'), 1800);
+    }
+
+    function loadWatchlist(defaults) {
+      try {
+        const raw = localStorage.getItem(LS_WATCH_KEY);
+        if (raw) {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr)) { state.watchlist = new Set(arr); return; }
+        }
+      } catch (e) {}
+      state.watchlist = new Set(defaults || []);
+      saveWatchlist();
+    }
+    function saveWatchlist() {
+      localStorage.setItem(LS_WATCH_KEY, JSON.stringify([...state.watchlist]));
+    }
+    function toggleStar(ticker, ev) {
+      if (ev) ev.stopPropagation();
+      if (state.watchlist.has(ticker)) {
+        state.watchlist.delete(ticker);
+        showToast(`已从自选移除 ${ticker}`);
+      } else {
+        state.watchlist.add(ticker);
+        showToast(`已收藏 ${ticker} 到我的自选`);
+      }
+      saveWatchlist();
+      render();
+    }
+
+    function tvUrl(ticker) {
+      if (ticker.endsWith('.TO')) return `https://www.tradingview.com/chart/?symbol=TSX:${encodeURIComponent(ticker.slice(0, -3))}`;
+      return `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(ticker.replace('-', '.'))}`;
+    }
+
+    function wavePillCls(w) {
+      if (/3浪/.test(w)) return 'p-green';
+      if (/2浪|4浪/.test(w)) return 'p-purple';
+      if (/C浪/.test(w)) return 'p-cyan';
+      if (/1浪反转突破/.test(w)) return 'p-teal';
+      if (/5浪/.test(w)) return 'p-amber';
+      return '';
+    }
+    function scorePillCls(sc) {
+      if (sc >= 16) return 'p-green';
+      if (sc >= 12) return 'p-primary';
+      if (sc >= 8) return 'p-cyan';
+      return '';
+    }
+
+    function renderCard(d) {
+      const starred = state.watchlist.has(d.t);
+      const rsCls = d.rs > 5 ? 'c-green' : (d.rs < 0 ? 'c-red' : '');
+      const rsiCls = d.rsi > 70 ? 'c-amber' : (d.rsi < 35 ? 'c-cyan' : (d.rsi >= 50 ? 'c-green' : ''));
+      const volCls = d.v >= 1.3 ? 'c-cyan' : '';
+      const wkCls = d.wk === '周线多头共振' ? 'p-green' : (d.wk === '周线偏强' ? 'p-cyan' : '');
+      return `
+        <article class="stock-card" onclick="openSheet('${d.t}')">
+          <div class="card-top">
+            <div>
+              <div class="ticker-wrap">
+                <span class="ticker">${d.t}</span>
+                <button class="star-btn ${starred ? 'starred' : ''}" onclick="toggleStar('${d.t}', event)" aria-label="收藏">${starred ? '★' : '☆'}</button>
+                <span class="pill">${d.src}</span>
+              </div>
+              <div class="badges">
+                <span class="pill ${wkCls}">${d.wk}</span>
+                <span class="pill ${wavePillCls(d.wv)}">${d.wv}</span>
+                <span class="pill">${d.st}</span>
+              </div>
+            </div>
+            <div class="price-col">
+              <div class="price">$${d.p.toFixed(2)}</div>
+              <div class="score-badge ${scorePillCls(d.sc)}">${d.sc}分</div>
+            </div>
+          </div>
+          <div class="metrics-row">
+            <div class="metric"><span class="lbl">60日RS</span><span class="val ${rsCls}">${d.rs >= 0 ? '+' : ''}${d.rs}%</span></div>
+            <div class="metric"><span class="lbl">RSI14</span><span class="val ${rsiCls}">${d.rsi}</span></div>
+            <div class="metric"><span class="lbl">量比</span><span class="val ${volCls}">${d.v.toFixed(2)}x</span></div>
+            <div class="metric"><span class="lbl">布林宽</span><span class="val ${d.bb < 8 ? 'c-amber' : ''}">${d.bb}%</span></div>
+          </div>
+          ${d.wd ? `<div class="wave-line">${d.wd}</div>` : ''}
+        </article>`;
+    }
+
+    function openSheet(ticker) {
+      const d = state.items.find(x => x.t === ticker);
+      if (!d) return;
+      const starred = state.watchlist.has(d.t);
+      const rsiCol = d.rsi > 70 ? 'var(--amber)' : (d.rsi < 35 ? 'var(--cyan)' : 'var(--green)');
+      const sigPills = d.sig.split(' | ').map(s => {
+        let c = '';
+        if (/周线多头共振|水上金叉|多头趋势|Vegas多头|3浪/.test(s)) c = 'p-green';
+        else if (/底背离|水下金叉|C浪/.test(s)) c = 'p-cyan';
+        else if (/类VCP|布林收口|超买|5浪/.test(s)) c = 'p-amber';
+        return `<span class="pill ${c}">${s}</span>`;
+      }).join('');
+
+      document.getElementById('sheetBody').innerHTML = `
+        <div class="handle"></div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:22px;">${d.t}</strong>
+              <button class="star-btn ${starred ? 'starred' : ''}" onclick="toggleStar('${d.t}', event);openSheet('${d.t}')">${starred ? '★' : '☆'}</button>
+              <span class="pill">${d.src}</span>
+            </div>
+            <div class="badges" style="margin-top:6px;">
+              <span class="pill ${d.wk === '周线多头共振' ? 'p-green' : ''}">${d.wk}</span>
+              <span class="pill ${wavePillCls(d.wv)}">${d.wv}</span>
+              <span class="pill">${d.st}</span>
+            </div>
+          </div>
+          <div style="text-align:right;font-variant-numeric:tabular-nums;">
+            <div style="font-size:20px;font-weight:800;">$${d.p.toFixed(2)}</div>
+            <div class="score-badge ${scorePillCls(d.sc)}">${d.sc} / 20分</div>
+          </div>
+        </div>
+
+        <div style="margin-top:14px;padding:10px 12px;border-radius:12px;background:var(--bg);border:1px solid var(--border);">
+          <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">波浪结构与斐波那契测算（ATR-ZigZag）</div>
+          <div style="font-family:ui-monospace,monospace;font-size:12px;color:var(--cyan);line-height:1.45;word-break:break-all;">${d.wd || '—'}</div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px;text-align:center;font-variant-numeric:tabular-nums;">
+          <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:9px;">
+            <div style="font-size:11px;color:var(--muted);">60日相对强弱</div>
+            <div style="font-size:15px;font-weight:800;margin-top:2px;" class="${d.rs >= 0 ? 'c-green' : 'c-red'}">${d.rs >= 0 ? '+' : ''}${d.rs}%</div>
+          </div>
+          <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:9px;">
+            <div style="font-size:11px;color:var(--muted);">布林带宽度</div>
+            <div style="font-size:15px;font-weight:800;margin-top:2px;" class="${d.bb < 8 ? 'c-amber' : ''}">${d.bb}%</div>
+          </div>
+          <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:9px;">
+            <div style="font-size:11px;color:var(--muted);">距52周高点</div>
+            <div style="font-size:15px;font-weight:800;margin-top:2px;">${d.dh}%</div>
+          </div>
+        </div>
+
+        <div style="margin-top:12px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;"><span style="color:var(--muted);">RSI14（50-70 强势，&gt;70 超买，&lt;35 超卖）</span><strong>${d.rsi}</strong></div>
+          <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, d.rsi)}%;background:${rsiCol};"></div></div>
+        </div>
+        <div style="margin-top:10px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;"><span style="color:var(--muted);">5日/60日 量比（&ge;1.3x 放量确认）</span><strong>${d.v.toFixed(2)}x</strong></div>
+          <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, d.v / 2.5 * 100)}%;background:${d.v >= 1.3 ? 'var(--primary)' : 'var(--muted)'};"></div></div>
+        </div>
+
+        <div style="margin-top:12px;">
+          <div style="font-size:11px;color:var(--muted);margin-bottom:6px;">触发技术面信号</div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;">${sigPills}</div>
+        </div>
+
+        <a class="cta-btn" href="${tvUrl(d.t)}" target="_blank" rel="noopener">在 TradingView 查看 K 线 ↗</a>
+      `;
+      document.getElementById('sheetBg').classList.add('open');
+    }
+
+    function closeSheet() { document.getElementById('sheetBg').classList.remove('open'); }
+
+    function renderTopTab() {
+      const presets = [
+        ['ALL', '全部高分'], ['W3', '3浪主升'], ['W24', '2/4浪买点'],
+        ['W1B', '1浪反转突破'], ['WC', 'C浪筑底'], ['WK', '周线共振'], ['VCP', 'VCP收口']
+      ];
+      const sources = [['ALL', '全部'], ['CUSTOM', '自选'], ['QQQ', 'QQQ'], ['SP500', 'SP500'], ['IWM', 'IWM']];
+
+      const filtered = state.items.filter(d => {
+        if (state.topSource === 'CUSTOM' && !state.watchlist.has(d.t)) return false;
+        if (state.topSource === 'QQQ' && !d.src.includes('QQQ')) return false;
+        if (state.topSource === 'SP500' && !d.src.includes('SP500')) return false;
+        if (state.topSource === 'IWM' && !d.src.includes('IWM')) return false;
+
+        if (state.topPreset === 'W3' && !/3浪/.test(d.wv)) return false;
+        if (state.topPreset === 'W24' && !/2浪|4浪/.test(d.wv)) return false;
+        if (state.topPreset === 'W1B' && d.wv !== '1浪反转突破') return false;
+        if (state.topPreset === 'WC' && !(/C浪/.test(d.wv) || d.sig.includes('MACD底背离'))) return false;
+        if (state.topPreset === 'WK' && d.wk !== '周线多头共振') return false;
+        if (state.topPreset === 'VCP' && !/类VCP|布林收口/.test(d.sig)) return false;
+        return true;
+      });
+
+      const slice = filtered.slice(0, state.topLimit);
+      return `
+        <div class="chip-strip">
+          ${presets.map(([id, lbl]) => `<button class="chip ${state.topPreset === id ? 'active' : ''}" onclick="state.topPreset='${id}';state.topLimit=40;render()">${lbl}</button>`).join('')}
+        </div>
+        <div class="seg-bar">
+          ${sources.map(([id, lbl]) => `<button class="seg-btn ${state.topSource === id ? 'active' : ''}" onclick="state.topSource='${id}';state.topLimit=40;render()">${lbl}</button>`).join('')}
+        </div>
+        <div class="section-meta">
+          <span>符合条件 <strong>${filtered.length}</strong> 只（按综合评分排序）</span>
+          <span>SPY 60日 <strong class="${state.data.spyRet60 >= 0 ? 'c-green' : 'c-red'}">${state.data.spyRet60 >= 0 ? '+' : ''}${state.data.spyRet60}%</strong></span>
+        </div>
+        <div class="card-list">
+          ${slice.length ? slice.map(renderCard).join('') : '<div class="empty">当前筛选条件下暂无标的</div>'}
+        </div>
+        ${filtered.length > state.topLimit ? `<button class="load-more" onclick="state.topLimit+=40;render()">加载更多（剩余 ${filtered.length - state.topLimit} 只）</button>` : ''}
+      `;
+    }
+
+    function renderWavesTab() {
+      const buckets = [
+        ['W3', '3浪主升 / 启动', '最强主升浪段', d => /3浪/.test(d.wv), 'var(--green)'],
+        ['W24', '2/4浪回调买点', 'Fib回撤 / 守1浪顶', d => /2浪|4浪/.test(d.wv), 'var(--purple)'],
+        ['W1B', '1浪反转突破', '走完ABC突破B浪顶', d => d.wv === '1浪反转突破', 'var(--teal)'],
+        ['WC', 'C浪筑底 (ABC)', '调整末段 / 配合底背离', d => /C浪/.test(d.wv), 'var(--cyan)'],
+        ['W5', '5浪推进 / 警惕', '第3波上推注意止盈', d => /5浪/.test(d.wv), 'var(--amber)'],
+        ['W1', '1浪试探启动', '底部首轮反弹', d => d.wv === '1浪启动', 'var(--primary)']
+      ];
+      const basePool = state.waveWeeklyOnly ? state.items.filter(d => d.wk === '周线多头共振') : state.items;
+      const curBucket = buckets.find(b => b[0] === state.waveKey) || buckets[0];
+      const list = basePool.filter(curBucket[3]);
+      const slice = list.slice(0, state.waveLimit);
+
+      return `
+        <div class="wave-grid">
+          ${buckets.map(([id, title, sub, fn, col]) => {
+            const cnt = basePool.filter(fn).length;
+            return `<div class="wave-tile ${state.waveKey === id ? 'active' : ''}" onclick="state.waveKey='${id}';state.waveLimit=40;render()">
+              <div class="w-title">${title}</div>
+              <div class="w-cnt" style="color:${col}">${cnt}</div>
+              <div class="w-sub">${sub}</div>
+            </div>`;
+          }).join('')}
+        </div>
+        <div class="section-meta" style="margin-top:4px;">
+          <span><strong>${curBucket[1]}</strong> · 共 ${list.length} 只</span>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" ${state.waveWeeklyOnly ? 'checked' : ''} onchange="state.waveWeeklyOnly=this.checked;state.waveLimit=40;render()" />
+            仅看周线多头共振
+          </label>
+        </div>
+        <div class="card-list">
+          ${slice.length ? slice.map(renderCard).join('') : '<div class="empty">该浪型下暂无符合标的</div>'}
+        </div>
+        ${list.length > state.waveLimit ? `<button class="load-more" onclick="state.waveLimit+=40;render()">加载更多（剩余 ${list.length - state.waveLimit} 只）</button>` : ''}
+      `;
+    }
+
+    function addTickerFromInput() {
+      const inp = document.getElementById('addWatchInput');
+      const code = (inp.value || '').trim().toUpperCase().replace('.', '-');
+      if (!code) return;
+      const found = state.items.find(x => x.t === code);
+      if (!found) {
+        showToast(`今日扫描库中未找到 ${code}`);
+        return;
+      }
+      state.watchlist.add(code);
+      saveWatchlist();
+      inp.value = '';
+      showToast(`已添加 ${code} 到自选`);
+      render();
+    }
+
+    function resetWatchlist() {
+      state.watchlist = new Set(state.data.defaultWatchlist || []);
+      saveWatchlist();
+      showToast('已恢复默认自选池');
+      render();
+    }
+
+    function renderWatchlistTab() {
+      const list = state.items.filter(d => state.watchlist.has(d.t));
+      return `
+        <div class="filter-card">
+          <div style="display:flex;gap:8px;">
+            <input id="addWatchInput" class="input" type="text" placeholder="输入股票代码添加自选（如 VZ、CRWD）" onkeydown="if(event.key==='Enter')addTickerFromInput()" />
+            <button class="icon-btn primary" style="height:40px;padding:0 14px;flex-shrink:0;" onclick="addTickerFromInput()">添加</button>
+          </div>
+          <div class="section-meta">
+            <span>已收藏 <strong>${list.length}</strong> 只（保存在手机本地）</span>
+            <button class="icon-btn" style="height:26px;font-size:11px;" onclick="resetWatchlist()">恢复默认</button>
+          </div>
+        </div>
+        <div class="card-list">
+          ${list.length ? list.map(renderCard).join('') : '<div class="empty">自选池为空，点击任意股票上的 ☆ 即可收藏</div>'}
+        </div>
+      `;
+    }
+
+    function renderSearchTab() {
+      const q = state.searchQ.trim().toLowerCase();
+      const filtered = state.items.filter(d => {
+        if (state.searchSrc === 'CUSTOM' && !state.watchlist.has(d.t)) return false;
+        if (state.searchSrc === 'QQQ' && !d.src.includes('QQQ')) return false;
+        if (state.searchSrc === 'SP500' && !d.src.includes('SP500')) return false;
+        if (state.searchSrc === 'IWM' && !d.src.includes('IWM')) return false;
+        if (state.searchWk === 'BULL' && d.wk !== '周线多头共振') return false;
+        if (state.searchWk === 'STRONG' && d.wk === '周线偏弱') return false;
+        if (state.searchWv === 'W3' && !/3浪/.test(d.wv)) return false;
+        if (state.searchWv === 'W24' && !/2浪|4浪/.test(d.wv)) return false;
+        if (state.searchWv === 'WC' && !/C浪/.test(d.wv)) return false;
+        if (state.searchWv === 'W1' && !/1浪/.test(d.wv)) return false;
+        if (state.searchWv === 'W5' && !/5浪/.test(d.wv)) return false;
+        if (d.sc < state.searchMinScore) return false;
+        if (q && !(d.t.toLowerCase().includes(q) || d.wv.toLowerCase().includes(q) || d.sig.toLowerCase().includes(q) || d.wd.toLowerCase().includes(q))) return false;
+        return true;
+      }).sort((a, b) => {
+        if (state.searchSort === 'bb') return a.bb - b.bb;
+        return (b[state.searchSort] - a[state.searchSort]) || (b.sc - a.sc);
+      });
+
+      const slice = filtered.slice(0, state.searchLimit);
+      return `
+        <div class="filter-card">
+          <input id="searchBox" class="input" type="search" value="${state.searchQ.replace(/"/g, '&quot;')}" placeholder="搜索代码、浪型或信号（如 NVDA、3浪、底背离、VCP）" oninput="state.searchQ=this.value;state.searchLimit=40;renderSearchResultsOnly()" />
+          <div class="filter-grid">
+            <select class="select" onchange="state.searchSrc=this.value;state.searchLimit=40;render()">
+              <option value="ALL" ${state.searchSrc==='ALL'?'selected':''}>全部来源 (${state.items.length})</option>
+              <option value="CUSTOM" ${state.searchSrc==='CUSTOM'?'selected':''}>我的自选</option>
+              <option value="QQQ" ${state.searchSrc==='QQQ'?'selected':''}>QQQ 成分股</option>
+              <option value="SP500" ${state.searchSrc==='SP500'?'selected':''}>S&amp;P 500</option>
+              <option value="IWM" ${state.searchSrc==='IWM'?'selected':''}>IWM 罗素 2000</option>
+            </select>
+            <select class="select" onchange="state.searchWk=this.value;state.searchLimit=40;render()">
+              <option value="ALL" ${state.searchWk==='ALL'?'selected':''}>全部周线</option>
+              <option value="BULL" ${state.searchWk==='BULL'?'selected':''}>仅周线多头共振</option>
+              <option value="STRONG" ${state.searchWk==='STRONG'?'selected':''}>周线偏强及以上</option>
+            </select>
+            <select class="select" onchange="state.searchWv=this.value;state.searchLimit=40;render()">
+              <option value="ALL" ${state.searchWv==='ALL'?'selected':''}>全部浪型</option>
+              <option value="W3" ${state.searchWv==='W3'?'selected':''}>3浪主升 / 启动</option>
+              <option value="W24" ${state.searchWv==='W24'?'selected':''}>2浪回调 / 4浪整理</option>
+              <option value="WC" ${state.searchWv==='WC'?'selected':''}>C浪筑底 (ABC)</option>
+              <option value="W1" ${state.searchWv==='W1'?'selected':''}>1浪启动 / 反转突破</option>
+              <option value="W5" ${state.searchWv==='W5'?'selected':''}>5浪推进 / 警惕</option>
+            </select>
+            <select class="select" onchange="state.searchSort=this.value;render()">
+              <option value="sc" ${state.searchSort==='sc'?'selected':''}>按综合评分降序</option>
+              <option value="rs" ${state.searchSort==='rs'?'selected':''}>按 60日RS 降序</option>
+              <option value="v" ${state.searchSort==='v'?'selected':''}>按量比降序</option>
+              <option value="rsi" ${state.searchSort==='rsi'?'selected':''}>按 RSI14 降序</option>
+              <option value="bb" ${state.searchSort==='bb'?'selected':''}>按布林收口最窄</option>
+            </select>
+          </div>
+          <div class="range-row">
+            <span>最低评分 <strong id="minScTxt" style="color:var(--fg)">${state.searchMinScore}</strong></span>
+            <input type="range" min="0" max="20" value="${state.searchMinScore}" oninput="state.searchMinScore=Number(this.value);document.getElementById('minScTxt').textContent=this.value;state.searchLimit=40;renderSearchResultsOnly()" />
+          </div>
+        </div>
+        <div id="searchResultMount">
+          <div class="section-meta" style="margin-bottom:8px;"><span>匹配 <strong>${filtered.length}</strong> / ${state.items.length} 只</span></div>
+          <div class="card-list">${slice.length ? slice.map(renderCard).join('') : '<div class="empty">没有匹配的标的</div>'}</div>
+          ${filtered.length > state.searchLimit ? `<button class="load-more" style="margin-top:10px;" onclick="state.searchLimit+=40;renderSearchResultsOnly()">加载更多（剩余 ${filtered.length - state.searchLimit} 只）</button>` : ''}
+        </div>
+      `;
+    }
+
+    function renderSearchResultsOnly() {
+      const mount = document.getElementById('searchResultMount');
+      if (!mount) return;
+      const q = state.searchQ.trim().toLowerCase();
+      const filtered = state.items.filter(d => {
+        if (state.searchSrc === 'CUSTOM' && !state.watchlist.has(d.t)) return false;
+        if (state.searchSrc === 'QQQ' && !d.src.includes('QQQ')) return false;
+        if (state.searchSrc === 'SP500' && !d.src.includes('SP500')) return false;
+        if (state.searchSrc === 'IWM' && !d.src.includes('IWM')) return false;
+        if (state.searchWk === 'BULL' && d.wk !== '周线多头共振') return false;
+        if (state.searchWk === 'STRONG' && d.wk === '周线偏弱') return false;
+        if (state.searchWv === 'W3' && !/3浪/.test(d.wv)) return false;
+        if (state.searchWv === 'W24' && !/2浪|4浪/.test(d.wv)) return false;
+        if (state.searchWv === 'WC' && !/C浪/.test(d.wv)) return false;
+        if (state.searchWv === 'W1' && !/1浪/.test(d.wv)) return false;
+        if (state.searchWv === 'W5' && !/5浪/.test(d.wv)) return false;
+        if (d.sc < state.searchMinScore) return false;
+        if (q && !(d.t.toLowerCase().includes(q) || d.wv.toLowerCase().includes(q) || d.sig.toLowerCase().includes(q) || d.wd.toLowerCase().includes(q))) return false;
+        return true;
+      }).sort((a, b) => state.searchSort === 'bb' ? a.bb - b.bb : (b[state.searchSort] - a[state.searchSort]) || (b.sc - a.sc));
+      const slice = filtered.slice(0, state.searchLimit);
+      mount.innerHTML = `
+        <div class="section-meta" style="margin-bottom:8px;"><span>匹配 <strong>${filtered.length}</strong> / ${state.items.length} 只</span></div>
+        <div class="card-list">${slice.length ? slice.map(renderCard).join('') : '<div class="empty">没有匹配的标的</div>'}</div>
+        ${filtered.length > state.searchLimit ? `<button class="load-more" style="margin-top:10px;" onclick="state.searchLimit+=40;renderSearchResultsOnly()">加载更多（剩余 ${filtered.length - state.searchLimit} 只）</button>` : ''}
+      `;
+    }
+
+    function render() {
+      document.querySelectorAll('.nav-item').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === state.tab);
+      });
+      const main = document.getElementById('mainContent');
+      if (!state.data) return;
+      if (state.tab === 'top') main.innerHTML = renderTopTab();
+      else if (state.tab === 'waves') main.innerHTML = renderWavesTab();
+      else if (state.tab === 'watchlist') main.innerHTML = renderWatchlistTab();
+      else main.innerHTML = renderSearchTab();
+    }
+
+    async function loadData(force = false) {
+      try {
+        const res = await fetch(`./data/latest.json${force ? '?t=' + Date.now() : ''}`);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const json = await res.json();
+        state.data = json;
+        state.items = json.items || [];
+        if (state.watchlist.size === 0) loadWatchlist(json.defaultWatchlist);
+        document.getElementById('datePill').textContent = json.marketDate;
+        document.getElementById('metaLine').textContent = `共 ${json.total} 只 · 更新于 ${json.updatedAt}`;
+        render();
+        if (force) showToast(`已刷新（${json.marketDate}）`);
+      } catch (e) {
+        document.getElementById('mainContent').innerHTML = `<div class="empty">数据加载失败：${e.message}<br/>请确认已通过网页服务器或 GitHub Pages 访问。</div>`;
+      }
+    }
+
+    document.querySelectorAll('.nav-item').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.tab = btn.dataset.tab;
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        render();
+      });
+    });
+    document.getElementById('refreshBtn').addEventListener('click', () => loadData(true));
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+
+    // Android Pixel PWA Install Prompt
+    window.addEventListener('beforeinstallprompt', e => {
+      e.preventDefault();
+      deferredPrompt = e;
+      document.getElementById('installBtn').style.display = 'inline-flex';
+    });
+    document.getElementById('installBtn').addEventListener('click', async () => {
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      const { outcome } = await deferredPrompt.userChoice;
+      if (outcome === 'accepted') showToast('已开始安装到 Pixel 主屏幕');
+      deferredPrompt = null;
+      document.getElementById('installBtn').style.display = 'none';
+    });
+
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+    }
+
+    initTheme();
+    loadData(false);
+  </script>
+</body>
+</html>

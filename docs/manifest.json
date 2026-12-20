@@ -1,0 +1,25 @@
+{
+  "name": "美股技术面雷达 · QQQ / SP500 / IWM",
+  "short_name": "美股雷达",
+  "description": "每日收盘自动扫描 QQQ + S&P 500 + IWM 罗素2000，含波浪浪型、周线共振与 VCP 信号",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
