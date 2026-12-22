@@ -744,7 +744,7 @@
 
     async function loadData(force = false) {
       try {
-        const res = await fetch(`./data/latest.json${force ? '?t=' + Date.now() : ''}`);
+        const res = await fetch(`./data/latest.json?t=${Date.now()}`, { cache: 'no-store' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const json = await res.json();
         state.data = json;

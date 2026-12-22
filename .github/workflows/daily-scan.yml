@@ -2,10 +2,9 @@ name: Daily US Stock Screener & Deploy PWA
 
 on:
   schedule:
-    # US market closes at 16:00 America/New_York:
-    # 20:30 UTC during EDT (summer) and 21:30 UTC during EST (winter).
-    # The NY-time check step ensures only the 16:30 ET slot actually runs.
-    - cron: "30 20,21 * * 1-5"
+    # 21:17 UTC = 16:17 EST (winter) / 17:17 EDT (summer) — always after 16:00 ET US close.
+    # Off-peak minute (:17) avoids :00/:30 queue congestion, and no fragile hour-gate can skip delayed runs.
+    - cron: "17 21 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -21,44 +20,22 @@ jobs:
   scan-and-deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Check America/New_York 16:30 slot (skip duplicate DST trigger)
-        id: tz_check
-        if: github.event_name == 'schedule'
-        run: |
-          python3 -c '
-          import os
-          from datetime import datetime
-          from zoneinfo import ZoneInfo
-          now_ny = datetime.now(ZoneInfo("America/New_York"))
-          print("Current America/New_York:", now_ny.isoformat())
-          run_now = (now_ny.hour == 16)
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write(f"should_run={str(run_now).lower()}\n")
-          '
-        env:
-          PYTHONUNBUFFERED: "1"
-
       - name: Checkout repository
-        if: github.event_name == 'workflow_dispatch' || steps.tz_check.outputs.should_run == 'true'
         uses: actions/checkout@v4
 
       - name: Set up Python 3.12
-        if: github.event_name == 'workflow_dispatch' || steps.tz_check.outputs.should_run == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
 
       - name: Install dependencies
-        if: github.event_name == 'workflow_dispatch' || steps.tz_check.outputs.should_run == 'true'
         run: pip install -r requirements.txt
 
       - name: Run full-market screener (QQQ + S&P 500 + IWM + Watchlist)
-        if: github.event_name == 'workflow_dispatch' || steps.tz_check.outputs.should_run == 'true'
         run: python scripts/run_scan.py
 
       - name: Commit updated scan data
-        if: github.event_name == 'workflow_dispatch' || steps.tz_check.outputs.should_run == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -67,16 +44,13 @@ jobs:
           git push
 
       - name: Configure GitHub Pages
-        if: github.event_name == 'workflow_dispatch' || steps.tz_check.outputs.should_run == 'true'
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
-        if: github.event_name == 'workflow_dispatch' || steps.tz_check.outputs.should_run == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: "docs"
 
       - name: Deploy to GitHub Pages
-        if: github.event_name == 'workflow_dispatch' || steps.tz_check.outputs.should_run == 'true'
         id: deployment
         uses: actions/deploy-pages@v4
