@@ -1,9 +1,10 @@
+import concurrent.futures
 import io
 import json
 import logging
 import re
 import warnings
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -23,6 +24,35 @@ CUSTOM_WATCHLIST = [
     "ANET", "MU", "KLAC", "LRCX", "AVGO", "AMD", "PLTR",
     "OKTA", "NET", "FTNT", "ISRG", "QQQ", "SPY", "IWM",
 ]
+
+SECTOR_ETFS = [
+    ("XLK", "科技"),
+    ("SMH", "半导体"),
+    ("XLC", "通信服务"),
+    ("XLY", "可选消费"),
+    ("XLP", "必需消费"),
+    ("XLF", "金融"),
+    ("XLV", "医疗健康"),
+    ("XLI", "工业"),
+    ("XLE", "能源"),
+    ("XLB", "原材料"),
+    ("XLU", "公用事业"),
+    ("XLRE", "房地产"),
+]
+
+GICS_TO_CN = {
+    "Information Technology": "科技",
+    "Communication Services": "通信服务",
+    "Consumer Discretionary": "可选消费",
+    "Consumer Staples": "必需消费",
+    "Financials": "金融",
+    "Health Care": "医疗健康",
+    "Industrials": "工业",
+    "Energy": "能源",
+    "Materials": "原材料",
+    "Utilities": "公用事业",
+    "Real Estate": "房地产",
+}
 
 FALLBACK_NDX = [
     "AAPL", "ABNB", "ADBE", "ADI", "ADP", "ADSK", "AEP", "AMAT", "AMD", "AMGN",
@@ -60,8 +90,7 @@ def _fetch_table_tickers(sources: list[tuple[str, str]], min_rows: int, label: s
                         break
                 if ticker_col is not None and len(tbl) >= min_rows:
                     raw = tbl[ticker_col].dropna().astype(str).str.strip().tolist()
-                    tickers = []
-                    seen = set()
+                    tickers, seen = [], set()
                     for t in raw:
                         t_clean = t.upper().replace(".", "-")
                         if t_clean and t_clean not in seen:
@@ -87,15 +116,47 @@ def fetch_qqq_constituents() -> list[str]:
     return tickers if tickers else FALLBACK_NDX.copy()
 
 
-def fetch_sp500_constituents() -> list[str]:
-    return _fetch_table_tickers(
-        [
-            ("Slickcharts", "https://www.slickcharts.com/sp500"),
-            ("Wikipedia", "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"),
-        ],
+def fetch_sp500_with_sectors() -> tuple[list[str], dict[str, str]]:
+    """同时获取 S&P 500 成分股及其 GICS 中文板块映射"""
+    sector_map: dict[str, str] = {}
+    sp500_tickers: list[str] = []
+
+    # 优先从 Wikipedia 获取带 GICS Sector 的完整表
+    try:
+        resp = requests.get("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies", headers=HEADERS, timeout=20)
+        resp.raise_for_status()
+        tables = pd.read_html(io.StringIO(resp.text))
+        for tbl in tables:
+            cols = [str(c).strip().lower() for c in tbl.columns]
+            if "symbol" in cols and len(tbl) >= 450:
+                sym_col = tbl.columns[cols.index("symbol")]
+                sec_col = None
+                for idx, c in enumerate(cols):
+                    if "sector" in c:
+                        sec_col = tbl.columns[idx]
+                        break
+                seen = set()
+                for _, row in tbl.iterrows():
+                    t_clean = str(row[sym_col]).strip().upper().replace(".", "-")
+                    if t_clean and t_clean not in seen:
+                        seen.add(t_clean)
+                        sp500_tickers.append(t_clean)
+                        if sec_col is not None and pd.notna(row[sec_col]):
+                            sec_en = str(row[sec_col]).strip()
+                            sector_map[t_clean] = GICS_TO_CN.get(sec_en, sec_en)
+                if len(sp500_tickers) >= 450:
+                    print(f"Fetched {len(sp500_tickers)} SP500 tickers + {len(sector_map)} sector tags from Wikipedia.")
+                    return sp500_tickers, sector_map
+    except Exception as e:
+        print(f"[Warn] Failed SP500+sectors from Wikipedia: {e}")
+
+    # 兜底：从 Slickcharts 获取代码
+    sp500_tickers = _fetch_table_tickers(
+        [("Slickcharts", "https://www.slickcharts.com/sp500")],
         min_rows=450,
         label="SP500",
     )
+    return sp500_tickers, sector_map
 
 
 def fetch_iwm_constituents() -> list[str]:
@@ -165,18 +226,20 @@ def compute_weekly_status(df: pd.DataFrame) -> tuple[str, int]:
         return "数据不足", 0
 
 
-def extract_atr_zigzag(df: pd.DataFrame) -> tuple[list[tuple[int, float, str]], float]:
+def extract_atr_zigzag(df: pd.DataFrame) -> tuple[list[tuple[int, float, str]], float, float]:
+    """返回 (pivots, rev_pct, atr14)"""
     sub = df.tail(260)
     highs = sub["High"].to_numpy(dtype=float)
     lows = sub["Low"].to_numpy(dtype=float)
     closes = sub["Close"].to_numpy(dtype=float)
     n = len(sub)
     if n < 60:
-        return [], 0.08
+        return [], 0.08, 0.0
     prev_c = np.roll(closes, 1)
     prev_c[0] = closes[0]
     tr = np.maximum(highs - lows, np.maximum(np.abs(highs - prev_c), np.abs(lows - prev_c)))
-    atr_pct = float(np.mean(tr[-14:])) / max(1e-6, float(closes[-1]))
+    atr14 = float(np.mean(tr[-14:]))
+    atr_pct = atr14 / max(1e-6, float(closes[-1]))
     rev = max(0.05, min(0.13, 2.8 * atr_pct))
 
     pivots: list[tuple[int, float, str]] = []
@@ -207,13 +270,13 @@ def extract_atr_zigzag(df: pd.DataFrame) -> tuple[list[tuple[int, float, str]], 
             elif highs[i] >= ext_low * (1.0 + rev):
                 pivots.append((ext_idx, ext_low, "L"))
                 direction, ext_idx, ext_high = 1, i, highs[i]
-    return pivots, rev
+    return pivots, rev, atr14
 
 
-def analyze_elliott_wave(df: pd.DataFrame, rsi: float, is_bottom_div: bool) -> tuple[str, int, str]:
+def analyze_elliott_wave(
+    pivots: list[tuple[int, float, str]], rev: float, price: float, rsi: float, is_bottom_div: bool
+) -> tuple[str, int, str]:
     try:
-        pivots, rev = extract_atr_zigzag(df)
-        price = float(df["Close"].iloc[-1])
         if len(pivots) < 2:
             return "震荡/复杂浪", 0, "有效拐点不足"
         last_type = pivots[-1][2]
@@ -278,7 +341,44 @@ def analyze_elliott_wave(df: pd.DataFrame, rsi: float, is_bottom_div: bool) -> t
         return "震荡/复杂浪", 0, "浪型计算异常"
 
 
-def analyze_dataframe(ticker: str, df: pd.DataFrame, spy_ret_60: float, source_tag: str):
+def compute_sectors(data_map: dict[str, pd.DataFrame], spy_ret_60: float) -> tuple[list[dict], set[str]]:
+    """计算 12 个核心板块 ETF 的强弱排行，并返回前 4 强势板块中文名集合"""
+    sector_rows = []
+    for sym, cn_name in SECTOR_ETFS:
+        df = data_map.get(sym)
+        if df is None:
+            continue
+        df = df.dropna(subset=["Close", "High", "Low", "Volume"]).copy()
+        if len(df) < 65:
+            continue
+        close = df["Close"]
+        ret60 = float((close.iloc[-1] / close.iloc[-60] - 1) * 100)
+        ret5 = float((close.iloc[-1] / close.iloc[-6] - 1) * 100)
+        chg = float((close.iloc[-1] / close.iloc[-2] - 1) * 100)
+        rs = ret60 - spy_ret_60
+        wk_status, _ = compute_weekly_status(df)
+        sector_rows.append({
+            "t": sym,
+            "name": cn_name,
+            "p": round(float(close.iloc[-1]), 2),
+            "chg": round(chg, 2),
+            "ret5": round(ret5, 1),
+            "rs": round(rs, 1),
+            "wk": wk_status,
+        })
+    sector_rows.sort(key=lambda x: x["rs"], reverse=True)
+    top_sector_names = {s["name"] for s in sector_rows[:4] if s["rs"] > 0}
+    return sector_rows, top_sector_names
+
+
+def analyze_dataframe(
+    ticker: str,
+    df: pd.DataFrame,
+    spy_ret_60: float,
+    source_tag: str,
+    sector_cn: str,
+    top_sectors: set[str],
+):
     try:
         df = df.dropna(subset=["Close", "High", "Low", "Volume"]).copy()
         if df.empty or len(df) < 200:
@@ -291,28 +391,39 @@ def analyze_dataframe(ticker: str, df: pd.DataFrame, spy_ret_60: float, source_t
         if price < 1.0 or vol_60 <= 0:
             return None
 
+        # 1) 流动性：20日平均成交额（百万美元）
+        dollar_vol_20m = float((close.tail(20) * volume.tail(20)).mean()) / 1e6
+        day_chg = float((close.iloc[-1] / close.iloc[-2] - 1) * 100)
+        vol_20 = float(volume.tail(20).mean())
+        day_vol_ratio = float(volume.iloc[-1] / vol_20) if vol_20 > 0 else 1.0
+
+        # 2) 均线与维加斯通道
         df["SMA50"] = close.rolling(50).mean()
         df["SMA200"] = close.rolling(200).mean()
         df["EMA12"] = close.ewm(span=12, adjust=False).mean()
         df["EMA144"] = close.ewm(span=144, adjust=False).mean()
         df["EMA169"] = close.ewm(span=169, adjust=False).mean()
 
+        # 3) 布林带 (20日, 2倍标准差)
         df["BB_Mid"] = close.rolling(20).mean()
         bb_std = close.rolling(20).std()
         df["BB_Upper"] = df["BB_Mid"] + 2 * bb_std
         df["BB_Lower"] = df["BB_Mid"] - 2 * bb_std
         df["BB_Width"] = (df["BB_Upper"] - df["BB_Lower"]) / df["BB_Mid"]
 
+        # 4) MACD (12, 26, 9)
         ema26 = close.ewm(span=26, adjust=False).mean()
         df["DIF"] = df["EMA12"] - ema26
         df["DEA"] = df["DIF"].ewm(span=9, adjust=False).mean()
         df["MACD_Hist"] = (df["DIF"] - df["DEA"]) * 2
 
+        # 5) RSI (14)
         delta = close.diff()
         gain = delta.clip(lower=0).rolling(14).mean()
         loss = (-delta.clip(upper=0)).rolling(14).mean()
         df["RSI14"] = 100 - (100 / (1 + gain / loss.replace(0, np.nan)))
 
+        # 6) 量比 & 60日相对强弱 RS
         vol_ratio = float(volume.tail(5).mean() / vol_60)
         rs_vs_spy = float((close.iloc[-1] / close.iloc[-60] - 1) * 100) - spy_ret_60
 
@@ -330,6 +441,12 @@ def analyze_dataframe(ticker: str, df: pd.DataFrame, spy_ret_60: float, source_t
         bb_width = float(latest["BB_Width"])
         dif, dea = float(latest["DIF"]), float(latest["DEA"])
         rsi = float(latest["RSI14"]) if pd.notna(latest["RSI14"]) else 50.0
+
+        # 7) ATR14、ZigZag 浪型、乖离度与 2xATR 止损位
+        pivots, rev, atr14 = extract_atr_zigzag(df)
+        ext_atr = (price - bb_mid) / max(1e-6, atr14) if atr14 > 0 else 0.0
+        stop_price = round(max(0.01, price - 2.0 * atr14), 2)
+        stop_pct = round(-(2.0 * atr14 / price) * 100, 1) if price > 0 else 0.0
 
         weekly_status, weekly_bonus = compute_weekly_status(df)
         signals = []
@@ -402,14 +519,43 @@ def analyze_dataframe(ticker: str, df: pd.DataFrame, spy_ret_60: float, source_t
             signals.append("高位缩幅收敛(类VCP)")
             score += 2
 
-        if vol_ratio >= 1.3:
-            signals.append(f"放量({vol_ratio:.1f}x)")
-            score += 2
-
-        wave_label, wave_bonus, wave_detail = analyze_elliott_wave(df, rsi, is_bottom_div)
+        # 浪型识别
+        wave_label, wave_bonus, wave_detail = analyze_elliott_wave(pivots, rev, price, rsi, is_bottom_div)
         score += wave_bonus
         if wave_label in ("3浪主升", "3浪启动中", "2浪回调(Fib)", "2浪回调企稳", "4浪整理", "C浪筑底(ABC)", "1浪反转突破", "5浪末段警惕"):
             signals.append(f"浪型:{wave_label}")
+
+        # 精细量价区分：突破放量 vs 温和放量 vs 缩量洗盘(Dry-up) vs 放量下跌警惕
+        is_dry_up = (vol_ratio <= 0.78) and (
+            is_vcp or bb_width < 0.08 or wave_label in ("2浪回调(Fib)", "2浪回调企稳", "4浪整理")
+        )
+        if day_chg >= 1.5 and day_vol_ratio >= 1.5:
+            signals.append(f"突破放量({day_vol_ratio:.1f}x)")
+            score += 2
+        elif day_chg <= -2.0 and day_vol_ratio >= 1.8:
+            signals.append(f"放量下跌警惕({day_vol_ratio:.1f}x)")
+            score -= 1
+        elif vol_ratio >= 1.3:
+            signals.append(f"温和放量({vol_ratio:.1f}x)")
+            score += 2
+        elif is_dry_up:
+            signals.append(f"缩量洗盘({vol_ratio:.2f}x)")
+            score += 2
+
+        # 乖离率防追高 / 贴线买点
+        if ext_atr >= 3.0:
+            signals.append(f"偏离过大({ext_atr:.1f}ATR勿追)")
+            score -= 2
+        elif -0.5 <= ext_atr <= 1.2 and (is_bull_ma or is_vegas_bull):
+            signals.append("贴线买点")
+            score += 1
+
+        # 强势板块共振
+        if sector_cn and sector_cn in top_sectors:
+            signals.append(f"强势板块({sector_cn})")
+            score += 1
+
+        score = max(0, int(score))
 
         if is_bottom_div or wave_label == "C浪筑底(ABC)":
             style = "底背离反转"
@@ -421,7 +567,7 @@ def analyze_dataframe(ticker: str, df: pd.DataFrame, spy_ret_60: float, source_t
             style = "回踩Vegas支撑"
         elif is_water_below_gc:
             style = "超跌金叉反弹"
-        elif score >= 11:
+        elif score >= 12:
             style = "趋势强势"
         else:
             style = "震荡/观望"
@@ -429,21 +575,97 @@ def analyze_dataframe(ticker: str, df: pd.DataFrame, spy_ret_60: float, source_t
         return {
             "t": ticker,
             "src": source_tag,
+            "sec": sector_cn,
             "wk": weekly_status,
             "wv": wave_label,
             "st": style,
             "p": round(price, 2),
+            "chg": round(day_chg, 2),
             "rs": round(rs_vs_spy, 1),
             "rsi": round(rsi, 1),
             "v": round(vol_ratio, 2),
+            "dv": round(dollar_vol_20m, 1),
             "bb": round(bb_width * 100, 1),
             "dh": round(-dist_high * 100, 1),
-            "sc": int(score),
+            "ext": round(ext_atr, 1),
+            "sp": stop_price,
+            "spp": stop_pct,
+            "ed": "",
+            "edays": -1,
+            "sc": score,
             "sig": " | ".join(signals) if signals else "弱势/震荡",
             "wd": wave_detail,
         }
     except Exception:
         return None
+
+
+def _lookup_next_earnings(ticker: str, ref_date: date) -> tuple[str, str, int]:
+    """查询单只股票未来 30 天内的财报日"""
+    try:
+        cal = yf.Ticker(ticker).calendar
+        if not cal:
+            return ticker, "", -1
+        earn_dates = []
+        if isinstance(cal, dict):
+            raw = cal.get("Earnings Date")
+            if isinstance(raw, (list, tuple)):
+                earn_dates = list(raw)
+            elif raw is not None:
+                earn_dates = [raw]
+        elif isinstance(cal, pd.DataFrame) and "Earnings Date" in cal.index:
+            earn_dates = list(cal.loc["Earnings Date"].values)
+
+        candidates = []
+        for d in earn_dates:
+            try:
+                dt = pd.Timestamp(d).date()
+                diff = (dt - ref_date).days
+                if 0 <= diff <= 30:
+                    candidates.append((diff, dt.isoformat()))
+            except Exception:
+                continue
+        if candidates:
+            candidates.sort()
+            return ticker, candidates[0][1], candidates[0][0]
+    except Exception:
+        pass
+    return ticker, "", -1
+
+
+def enrich_earnings_warnings(items: list[dict], ref_date: date, top_n: int = 150):
+    """并发为 Top 150 高分标的 + 全部自选股补充财报日雷区预警"""
+    target_tickers = []
+    seen = set()
+    for it in items[:top_n]:
+        if it["t"] not in seen:
+            seen.add(it["t"])
+            target_tickers.append(it["t"])
+    for it in items:
+        if "自选" in it["src"] and it["t"] not in seen:
+            seen.add(it["t"])
+            target_tickers.append(it["t"])
+
+    print(f"Checking upcoming earnings for {len(target_tickers)} top/watchlist stocks...", flush=True)
+    earn_map: dict[str, tuple[str, int]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        futs = [pool.submit(_lookup_next_earnings, t, ref_date) for t in target_tickers]
+        for fut in concurrent.futures.as_completed(futs):
+            t, ed_str, edays = fut.result()
+            if edays >= 0:
+                earn_map[t] = (ed_str, edays)
+
+    warn_cnt = 0
+    for it in items:
+        if it["t"] in earn_map:
+            ed_str, edays = earn_map[it["t"]]
+            it["ed"] = ed_str
+            it["edays"] = edays
+            if edays <= 7:
+                warn_cnt += 1
+                tag = f"⚠财报临近({edays}天)"
+                it["sig"] = f"{tag} | {it['sig']}" if it["sig"] else tag
+    print(f"Found {len(earn_map)} stocks with earnings in 30d ({warn_cnt} within 7d warning).")
 
 
 def download_batch(tickers: list[str], chunk_size: int = 100) -> dict[str, pd.DataFrame]:
@@ -477,23 +699,26 @@ def download_batch(tickers: list[str], chunk_size: int = 100) -> dict[str, pd.Da
 def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     qqq = fetch_qqq_constituents()
-    sp500 = fetch_sp500_constituents()
+    sp500, sector_map = fetch_sp500_with_sectors()
     iwm = fetch_iwm_constituents()
 
+    sector_etf_syms = [s[0] for s in SECTOR_ETFS]
     custom_set, qqq_set, sp500_set, iwm_set = set(CUSTOM_WATCHLIST), set(qqq), set(sp500), set(iwm)
+
     all_tickers, seen = [], set()
-    for t in CUSTOM_WATCHLIST + qqq + sp500 + iwm:
+    for t in CUSTOM_WATCHLIST + sector_etf_syms + qqq + sp500 + iwm:
         if t not in seen:
             seen.add(t)
             all_tickers.append(t)
     if "SPY" not in seen:
         all_tickers.append("SPY")
 
-    print(f"Scanning {len(all_tickers)} unique tickers...")
+    print(f"Scanning {len(all_tickers)} unique tickers (incl. 12 sector ETFs)...")
     data_map = download_batch(all_tickers, chunk_size=100)
 
     spy_ret_60 = 0.0
-    market_date = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+    now_ny = datetime.now(ZoneInfo("America/New_York"))
+    market_date = now_ny.strftime("%Y-%m-%d")
     spy_df = data_map.get("SPY")
     if spy_df is not None and not spy_df.dropna(subset=["Close"]).empty:
         spy_close = spy_df["Close"].dropna()
@@ -501,8 +726,15 @@ def main():
         if len(spy_close) >= 60:
             spy_ret_60 = float((spy_close.iloc[-1] / spy_close.iloc[-60] - 1) * 100)
 
+    # 计算 12 大板块强弱榜
+    sectors, top_sectors = compute_sectors(data_map, spy_ret_60)
+    print("Top sectors:", [(s["t"], s["name"], f"{s['rs']:+.1f}%") for s in sectors[:5]])
+
+    sector_etf_set = set(sector_etf_syms)
     items = []
     for t in all_tickers:
+        if t in sector_etf_set and t not in custom_set:
+            continue
         df_t = data_map.get(t)
         if df_t is None:
             continue
@@ -516,24 +748,29 @@ def main():
         if t in iwm_set:
             tags.append("IWM")
         src = "+".join(tags) if tags else "其他"
-        res = analyze_dataframe(t, df_t, spy_ret_60, src)
+        res = analyze_dataframe(t, df_t, spy_ret_60, src, sector_map.get(t, ""), top_sectors)
         if res:
             items.append(res)
 
-    items.sort(key=lambda x: (x["sc"], x["v"]), reverse=True)
-    updated_et = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %H:%M ET")
+    items.sort(key=lambda x: (x["sc"], x["dv"], x["v"]), reverse=True)
 
+    # 补充高分榜 + 自选股的财报日雷区预警
+    ref_date = pd.Timestamp(market_date).date()
+    enrich_earnings_warnings(items, ref_date, top_n=150)
+
+    updated_et = now_ny.strftime("%Y-%m-%d %H:%M ET")
     payload = {
         "marketDate": market_date,
         "updatedAt": updated_et,
         "spyRet60": round(spy_ret_60, 2),
         "total": len(items),
         "defaultWatchlist": CUSTOM_WATCHLIST,
+        "sectors": sectors,
         "items": items,
     }
     out_json = DATA_DIR / "latest.json"
     out_json.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    print(f"Saved {len(items)} stocks to {out_json} (marketDate={market_date}, SPY 60d={spy_ret_60:+.2f}%).")
+    print(f"Saved {len(items)} stocks + {len(sectors)} sectors to {out_json} (marketDate={market_date}, SPY 60d={spy_ret_60:+.2f}%).")
 
 
 if __name__ == "__main__":
