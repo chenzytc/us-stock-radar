@@ -696,6 +696,102 @@ def download_batch(tickers: list[str], chunk_size: int = 100) -> dict[str, pd.Da
     return data_map
 
 
+def patch_missing_latest_bar(data_map: dict[str, pd.DataFrame], chunk_size: int = 100) -> None:
+    """
+    自愈补丁：部分交易日收盘后 Yahoo 日线 (1d) 接口会出现当日 Close/Adj Close 为 NaN 或尚未入库，
+    但小时线 (1h) 已包含完整 09:30-16:00 美东交易数据。此处自动检测并聚合小时线补齐当日日 K 线。
+    """
+    try:
+        spy_1h = yf.download("SPY", period="5d", interval="1h", auto_adjust=True, progress=False)
+        if spy_1h.empty:
+            return
+        if isinstance(spy_1h.columns, pd.MultiIndex):
+            spy_1h.columns = spy_1h.columns.get_level_values(0)
+        spy_1h = spy_1h.dropna(subset=["Close"])
+        if spy_1h.empty:
+            return
+        idx_ny = spy_1h.index.tz_convert("America/New_York") if spy_1h.index.tz is not None else spy_1h.index
+        target_date = idx_ny[-1].date()
+        target_ts = pd.Timestamp(target_date)
+    except Exception as e:
+        print(f"[Warn] Hourly probe failed: {e}")
+        return
+
+    missing: list[str] = []
+    for t, df in data_map.items():
+        if df is None or df.empty or "Close" not in df.columns:
+            continue
+        valid = df["Close"].dropna()
+        if valid.empty:
+            continue
+        last_valid_date = pd.Timestamp(valid.index[-1]).date()
+        if last_valid_date < target_date:
+            missing.append(t)
+
+    if not missing:
+        return
+
+    # 仅当 SPY 缺失当日收盘价，或缺失比例明显时批量拉取小时线修复（避免非异常日对少量停牌股浪费请求）
+    if "SPY" not in missing and len(missing) < max(20, int(len(data_map) * 0.05)):
+        return
+
+    print(f"[Self-Heal] Detected {len(missing)} tickers missing {target_date} daily Close; patching from 1h bars...", flush=True)
+    patched = 0
+    total = (len(missing) + chunk_size - 1) // chunk_size
+    for idx, start in enumerate(range(0, len(missing), chunk_size), 1):
+        chunk = missing[start : start + chunk_size]
+        print(f"  Healing batch {idx}/{total} ({len(chunk)} tickers)...", flush=True)
+        try:
+            raw_h = yf.download(
+                chunk, period="5d", interval="1h", group_by="ticker",
+                auto_adjust=True, progress=False, threads=True,
+            )
+            if raw_h.empty:
+                continue
+            top_cols = set(raw_h.columns.get_level_values(0)) if isinstance(raw_h.columns, pd.MultiIndex) else set()
+            for t in chunk:
+                if len(chunk) == 1:
+                    h_df = raw_h.copy()
+                    if isinstance(h_df.columns, pd.MultiIndex):
+                        h_df.columns = h_df.columns.get_level_values(0)
+                elif t in top_cols:
+                    h_df = raw_h[t].copy()
+                else:
+                    continue
+                if h_df.empty or "Close" not in h_df.columns:
+                    continue
+                h_df = h_df.dropna(subset=["Close"])
+                if h_df.empty:
+                    continue
+                h_idx = h_df.index.tz_convert("America/New_York") if h_df.index.tz is not None else h_df.index
+                day_bars = h_df[h_idx.date == target_date]
+                if day_bars.empty:
+                    continue
+                o_val = float(day_bars["Open"].dropna().iloc[0]) if not day_bars["Open"].dropna().empty else float(day_bars["Close"].iloc[0])
+                h_val = float(day_bars["High"].max())
+                l_val = float(day_bars["Low"].min())
+                c_val = float(day_bars["Close"].iloc[-1])
+                v_val = float(day_bars["Volume"].sum())
+
+                # 若原日线行已有更大的全天汇总成交量则保留较大值
+                orig_df = data_map[t]
+                if target_ts in orig_df.index and "Volume" in orig_df.columns:
+                    orig_v = orig_df.loc[target_ts, "Volume"]
+                    if pd.notna(orig_v) and float(orig_v) > v_val:
+                        v_val = float(orig_v)
+
+                orig_df.loc[target_ts, "Open"] = o_val
+                orig_df.loc[target_ts, "High"] = h_val
+                orig_df.loc[target_ts, "Low"] = l_val
+                orig_df.loc[target_ts, "Close"] = c_val
+                orig_df.loc[target_ts, "Volume"] = v_val
+                data_map[t] = orig_df.sort_index()
+                patched += 1
+        except Exception as e:
+            print(f"[Warn] Heal batch {idx} error: {e}")
+    print(f"[Self-Heal] Successfully patched {patched}/{len(missing)} tickers for {target_date}.", flush=True)
+
+
 def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     qqq = fetch_qqq_constituents()
@@ -715,6 +811,7 @@ def main():
 
     print(f"Scanning {len(all_tickers)} unique tickers (incl. 12 sector ETFs)...")
     data_map = download_batch(all_tickers, chunk_size=100)
+    patch_missing_latest_bar(data_map, chunk_size=100)
 
     spy_ret_60 = 0.0
     now_ny = datetime.now(ZoneInfo("America/New_York"))
