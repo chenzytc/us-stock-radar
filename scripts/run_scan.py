@@ -22,7 +22,32 @@ DATA_DIR = ROOT_DIR / "docs" / "data"
 CUSTOM_WATCHLIST = [
     "NVDA", "AAPL", "MSFT", "GOOGL", "META", "AMZN", "TSLA",
     "ANET", "MU", "KLAC", "LRCX", "AVGO", "AMD", "PLTR",
-    "OKTA", "NET", "FTNT", "ISRG", "QQQ", "SPY", "IWM",
+    "OKTA", "NET", "FTNT", "ISRG", "TSM", "SPCX", "QQQ", "SPY", "IWM",
+]
+
+# 主题池 1：数据中心产业链（运营商/REITs/Neocloud/液冷供电/核电/光模块/核心算力含台积电 TSM）
+THEME_DATACENTER = [
+    "EQIX", "DLR", "IRM", "AMT",
+    "CRWV", "NBIS", "APLD", "IREN", "CIFR", "WULF", "CORZ", "HUT", "CLSK", "GLXY",
+    "VRT", "ETN", "GEV", "PWR", "EME", "FIX", "MOD", "NVT", "TT", "JCI", "POWL",
+    "CEG", "VST", "TLN", "NRG", "OKLO", "SMR", "BE", "CCJ",
+    "TSM", "NVDA", "AVGO", "AMD", "MRVL", "MU", "ANET", "SMCI", "DELL", "HPE", "CLS",
+    "COHR", "LITE", "ALAB", "CRDO", "FN", "AAOI", "GLW", "WDC", "STX", "SNDK",
+]
+
+# 主题池 2：火箭 / 商业航天 / 卫星 / 无人机 / 低空 eVTOL（含 SpaceX SPCX）
+THEME_SPACE_DRONE = [
+    "SPCX", "RKLB", "FLY", "VOYG", "KRMN", "LUNR", "RDW",
+    "ASTS", "PL", "BKSY", "SPIR", "GSAT", "IRDM", "SATS", "VSAT",
+    "AVAV", "KTOS", "RCAT", "UMAC", "ONDS", "DPRO", "ZENA",
+    "JOBY", "ACHR", "EH", "EVEX",
+    "LMT", "NOC", "LHX", "RTX", "BA",
+]
+
+# 补充全球核心非美 ADR（不在 S&P500 / IWM 的大市值龙头）
+GLOBAL_LEADERS = [
+    "TSM", "ASML", "ARM", "BABA", "PDD", "MELI", "SPOT", "SE",
+    "NVO", "SAP", "SONY", "SHOP", "NU", "CLS", "IREN", "CCJ",
 ]
 
 SECTOR_ETFS = [
@@ -208,14 +233,15 @@ def compute_weekly_status(df: pd.DataFrame) -> tuple[str, int]:
         w_df = df.resample("W-FRI").agg({
             "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum",
         }).dropna(subset=["Close"])
-        if len(w_df) < 30:
+        if len(w_df) < 12:
             return "数据不足", 0
         w_close = w_df["Close"]
-        w_sma20 = w_close.rolling(20).mean()
+        win = 20 if len(w_df) >= 22 else 10
+        w_sma = w_close.rolling(win).mean()
         w_dif = w_close.ewm(span=12, adjust=False).mean() - w_close.ewm(span=26, adjust=False).mean()
         w_dea = w_dif.ewm(span=9, adjust=False).mean()
-        above = float(w_close.iloc[-1]) > float(w_sma20.iloc[-1])
-        rising = float(w_sma20.iloc[-1]) >= float(w_sma20.iloc[-2])
+        above = float(w_close.iloc[-1]) > float(w_sma.iloc[-1])
+        rising = float(w_sma.iloc[-1]) >= float(w_sma.iloc[-2])
         macd_bull = float(w_dif.iloc[-1]) > float(w_dea.iloc[-1])
         if above and rising and macd_bull:
             return "周线多头共振", 2
@@ -378,11 +404,14 @@ def analyze_dataframe(
     source_tag: str,
     sector_cn: str,
     top_sectors: set[str],
+    theme_tag: str = "",
 ):
     try:
         df = df.dropna(subset=["Close", "High", "Low", "Volume"]).copy()
-        if df.empty or len(df) < 200:
+        if df.empty or len(df) < 60:
             return None
+
+        is_recent_ipo = len(df) < 200
 
         close = df["Close"]
         volume = df["Volume"]
@@ -433,7 +462,8 @@ def analyze_dataframe(
         dist_high = (high_52w - price) / high_52w if high_52w > 0 else 0.0
         range_15d = float((df["High"].tail(15).max() - df["Low"].tail(15).min()) / price)
 
-        sma50, sma200 = float(latest["SMA50"]), float(latest["SMA200"])
+        sma50 = float(latest["SMA50"]) if pd.notna(latest["SMA50"]) else float(latest["BB_Mid"])
+        sma200 = float(latest["SMA200"]) if pd.notna(latest["SMA200"]) else np.nan
         ema12 = float(latest["EMA12"])
         vegas_top = max(float(latest["EMA144"]), float(latest["EMA169"]))
         vegas_bot = min(float(latest["EMA144"]), float(latest["EMA169"]))
@@ -451,10 +481,12 @@ def analyze_dataframe(
         weekly_status, weekly_bonus = compute_weekly_status(df)
         signals = []
         score = weekly_bonus
+        if is_recent_ipo:
+            signals.append("次新股(IPO)")
         if weekly_status == "周线多头共振":
             signals.append("周线多头共振")
 
-        is_bull_ma = price > sma50 > sma200
+        is_bull_ma = (price > bb_mid > sma50) if np.isnan(sma200) else (price > sma50 > sma200)
         if is_bull_ma:
             signals.append("多头趋势")
             score += 2
@@ -576,6 +608,7 @@ def analyze_dataframe(
             "t": ticker,
             "src": source_tag,
             "sec": sector_cn,
+            "th": theme_tag,
             "wk": weekly_status,
             "wv": wave_label,
             "st": style,
@@ -800,16 +833,20 @@ def main():
 
     sector_etf_syms = [s[0] for s in SECTOR_ETFS]
     custom_set, qqq_set, sp500_set, iwm_set = set(CUSTOM_WATCHLIST), set(qqq), set(sp500), set(iwm)
+    dc_set, space_set, global_set = set(THEME_DATACENTER), set(THEME_SPACE_DRONE), set(GLOBAL_LEADERS)
 
     all_tickers, seen = [], set()
-    for t in CUSTOM_WATCHLIST + sector_etf_syms + qqq + sp500 + iwm:
+    for t in (
+        CUSTOM_WATCHLIST + THEME_DATACENTER + THEME_SPACE_DRONE + GLOBAL_LEADERS
+        + sector_etf_syms + qqq + sp500 + iwm
+    ):
         if t not in seen:
             seen.add(t)
             all_tickers.append(t)
     if "SPY" not in seen:
         all_tickers.append("SPY")
 
-    print(f"Scanning {len(all_tickers)} unique tickers (incl. 12 sector ETFs)...")
+    print(f"Scanning {len(all_tickers)} unique tickers (incl. DataCenter, Space/Drone, Global ADRs & 12 sector ETFs)...")
     data_map = download_batch(all_tickers, chunk_size=100)
     patch_missing_latest_bar(data_map, chunk_size=100)
 
@@ -844,8 +881,20 @@ def main():
             tags.append("SP500")
         if t in iwm_set:
             tags.append("IWM")
+        if not tags and t in global_set:
+            tags.append("海外龙头")
+        elif not tags and (t in dc_set or t in space_set):
+            tags.append("主题池")
         src = "+".join(tags) if tags else "其他"
-        res = analyze_dataframe(t, df_t, spy_ret_60, src, sector_map.get(t, ""), top_sectors)
+
+        th_tags = []
+        if t in dc_set:
+            th_tags.append("数据中心")
+        if t in space_set:
+            th_tags.append("火箭无人机")
+        theme_tag = "+".join(th_tags)
+
+        res = analyze_dataframe(t, df_t, spy_ret_60, src, sector_map.get(t, ""), top_sectors, theme_tag)
         if res:
             items.append(res)
 
