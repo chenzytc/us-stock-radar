@@ -825,20 +825,148 @@ def patch_missing_latest_bar(data_map: dict[str, pd.DataFrame], chunk_size: int 
     print(f"[Self-Heal] Successfully patched {patched}/{len(missing)} tickers for {target_date}.", flush=True)
 
 
+def fetch_market_hot_lists() -> tuple[dict, list[str]]:
+    """拉取 Yahoo Finance 当日美股涨幅榜前20、成交最活跃前15、实时热搜焦点"""
+    gainers: list[dict] = []
+    actives: list[dict] = []
+    trending_syms: list[str] = []
+    name_map: dict[str, str] = {}
+    mcap_map: dict[str, float] = {}
+
+    def _parse_screen(screen_name: str, limit: int) -> list[dict]:
+        rows: list[dict] = []
+        try:
+            res = yf.screen(screen_name, count=limit + 10)
+            for q in res.get("quotes", []):
+                sym = str(q.get("symbol", "")).strip().upper().replace(".", "-")
+                if not sym or "^" in sym or "=" in sym:
+                    continue
+                price = float(q.get("regularMarketPrice") or 0)
+                if price <= 0:
+                    continue
+                chg = float(q.get("regularMarketChangePercent") or 0)
+                vol_m = round(float(q.get("regularMarketVolume") or 0) / 1e6, 2)
+                mcap_b = round(float(q.get("marketCap") or 0) / 1e9, 1)
+                short_name = str(q.get("shortName") or q.get("longName") or "").strip()[:32]
+                if short_name:
+                    name_map[sym] = short_name
+                if mcap_b > 0:
+                    mcap_map[sym] = mcap_b
+                rows.append({
+                    "t": sym,
+                    "name": short_name,
+                    "p": round(price, 2),
+                    "chg": round(chg, 2),
+                    "vol": vol_m,
+                    "mcap": mcap_b,
+                })
+                if len(rows) >= limit:
+                    break
+        except Exception as e:
+            print(f"[Warn] Failed Yahoo screen '{screen_name}': {e}")
+        return rows
+
+    gainers = _parse_screen("day_gainers", 20)
+    actives = _parse_screen("most_actives", 15)
+
+    try:
+        resp = requests.get(
+            "https://query1.finance.yahoo.com/v1/finance/trending/US?count=25",
+            headers=HEADERS,
+            timeout=15,
+        )
+        resp.raise_for_status()
+        quotes = resp.json().get("finance", {}).get("result", [{}])[0].get("quotes", [])
+        seen_tr = set()
+        for q in quotes:
+            raw_sym = str(q.get("symbol", "")).strip().upper()
+            # 过滤指数(^)、期货(=)、非美后缀(.)及加密货币(-USD/-EUR)
+            if not raw_sym or raw_sym.startswith("^") or "=" in raw_sym or "." in raw_sym:
+                continue
+            if raw_sym.endswith("-USD") or raw_sym.endswith("-EUR"):
+                continue
+            if raw_sym not in seen_tr:
+                seen_tr.add(raw_sym)
+                trending_syms.append(raw_sym)
+            if len(trending_syms) >= 15:
+                break
+    except Exception as e:
+        print(f"[Warn] Failed Yahoo trending/US: {e}")
+
+    hot_tickers, seen_h = [], set()
+    for sym in [r["t"] for r in gainers] + [r["t"] for r in actives] + trending_syms:
+        if sym not in seen_h:
+            seen_h.add(sym)
+            hot_tickers.append(sym)
+
+    print(
+        f"Fetched market hot lists: {len(gainers)} day gainers, "
+        f"{len(actives)} most actives, {len(trending_syms)} trending US symbols."
+    )
+    return {
+        "gainers": gainers,
+        "actives": actives,
+        "trending_syms": trending_syms,
+        "name_map": name_map,
+        "mcap_map": mcap_map,
+    }, hot_tickers
+
+
+def finalize_hot_lists(hot_raw: dict, data_map: dict[str, pd.DataFrame]) -> dict:
+    """用已下载的收盘行情补全实时热搜榜的价格、涨跌幅与成交量"""
+    quote_lookup = {}
+    for lst in (hot_raw.get("gainers", []), hot_raw.get("actives", [])):
+        for row in lst:
+            quote_lookup[row["t"]] = row
+
+    trending_rows: list[dict] = []
+    for sym in hot_raw.get("trending_syms", []):
+        if sym in quote_lookup:
+            trending_rows.append(dict(quote_lookup[sym]))
+            continue
+        df = data_map.get(sym)
+        if df is None or df.empty or "Close" not in df.columns:
+            continue
+        valid = df.dropna(subset=["Close"])
+        if len(valid) < 2:
+            continue
+        p = float(valid["Close"].iloc[-1])
+        prev = float(valid["Close"].iloc[-2])
+        if p <= 0 or prev <= 0:
+            continue
+        chg = (p / prev - 1) * 100
+        vol_m = round(float(valid["Volume"].iloc[-1]) / 1e6, 2) if "Volume" in valid.columns and pd.notna(valid["Volume"].iloc[-1]) else 0.0
+        trending_rows.append({
+            "t": sym,
+            "name": hot_raw.get("name_map", {}).get(sym, ""),
+            "p": round(p, 2),
+            "chg": round(chg, 2),
+            "vol": vol_m,
+            "mcap": hot_raw.get("mcap_map", {}).get(sym, 0.0),
+        })
+
+    return {
+        "gainers": hot_raw.get("gainers", []),
+        "trending": trending_rows,
+        "actives": hot_raw.get("actives", []),
+    }
+
+
 def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     qqq = fetch_qqq_constituents()
     sp500, sector_map = fetch_sp500_with_sectors()
     iwm = fetch_iwm_constituents()
+    hot_raw, hot_tickers = fetch_market_hot_lists()
 
     sector_etf_syms = [s[0] for s in SECTOR_ETFS]
     custom_set, qqq_set, sp500_set, iwm_set = set(CUSTOM_WATCHLIST), set(qqq), set(sp500), set(iwm)
-    dc_set, space_set, global_set = set(THEME_DATACENTER), set(THEME_SPACE_DRONE), set(GLOBAL_LEADERS)
+    dc_set, space_set, global_set, hot_set = set(THEME_DATACENTER), set(THEME_SPACE_DRONE), set(GLOBAL_LEADERS), set(hot_tickers)
 
     all_tickers, seen = [], set()
     for t in (
         CUSTOM_WATCHLIST + THEME_DATACENTER + THEME_SPACE_DRONE + GLOBAL_LEADERS
-        + sector_etf_syms + qqq + sp500 + iwm
+        + hot_tickers + sector_etf_syms + qqq + sp500 + iwm
     ):
         if t not in seen:
             seen.add(t)
@@ -846,7 +974,7 @@ def main():
     if "SPY" not in seen:
         all_tickers.append("SPY")
 
-    print(f"Scanning {len(all_tickers)} unique tickers (incl. DataCenter, Space/Drone, Global ADRs & 12 sector ETFs)...")
+    print(f"Scanning {len(all_tickers)} unique tickers (incl. Hot Lists, DataCenter, Space/Drone, Global ADRs & 12 sector ETFs)...")
     data_map = download_batch(all_tickers, chunk_size=100)
     patch_missing_latest_bar(data_map, chunk_size=100)
 
@@ -885,6 +1013,8 @@ def main():
             tags.append("海外龙头")
         elif not tags and (t in dc_set or t in space_set):
             tags.append("主题池")
+        elif not tags and t in hot_set:
+            tags.append("市场热门")
         src = "+".join(tags) if tags else "其他"
 
         th_tags = []
@@ -904,6 +1034,8 @@ def main():
     ref_date = pd.Timestamp(market_date).date()
     enrich_earnings_warnings(items, ref_date, top_n=150)
 
+    hot_lists = finalize_hot_lists(hot_raw, data_map)
+
     updated_et = now_ny.strftime("%Y-%m-%d %H:%M ET")
     payload = {
         "marketDate": market_date,
@@ -912,6 +1044,7 @@ def main():
         "total": len(items),
         "defaultWatchlist": CUSTOM_WATCHLIST,
         "sectors": sectors,
+        "hot": hot_lists,
         "items": items,
     }
     out_json = DATA_DIR / "latest.json"

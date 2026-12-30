@@ -117,6 +117,21 @@
       background: var(--surface); border: 1px solid var(--border);
       padding: 4px; border-radius: 12px;
     }
+    .seg-bar-4 {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+      background: var(--surface); border: 1px solid var(--border);
+      padding: 4px; border-radius: 12px;
+    }
+    .rank-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 26px; height: 22px; padding: 0 5px; border-radius: 7px;
+      font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums;
+      background: var(--surface-2); color: var(--muted);
+    }
+    .rank-1 { background: var(--amber-soft); color: var(--amber); }
+    .rank-2 { background: var(--green-soft); color: var(--green); }
+    .rank-3 { background: var(--primary-soft); color: var(--primary); }
+    .hot-name { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 210px; }
     .seg-btn {
       padding: 6px 4px; border: none; border-radius: 8px;
       background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
@@ -214,7 +229,7 @@
     }
     .nav-inner {
       max-width: 720px; margin: 0 auto;
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px;
     }
     .nav-item {
       border: none; background: transparent; color: var(--muted);
@@ -222,7 +237,7 @@
       padding: 4px 0; cursor: pointer; font-size: 11px; font-weight: 600;
     }
     .nav-pill {
-      width: 54px; height: 28px; border-radius: 999px;
+      width: 44px; height: 28px; border-radius: 999px;
       display: flex; align-items: center; justify-content: center; font-size: 16px;
       transition: background 0.15s;
     }
@@ -292,16 +307,20 @@
   <nav class="bottom-nav">
     <div class="nav-inner">
       <button class="nav-item active" data-tab="top">
-        <div class="nav-pill">🔥</div>
+        <div class="nav-pill">🏆</div>
         <span>精选榜</span>
+      </button>
+      <button class="nav-item" data-tab="hot">
+        <div class="nav-pill">🔥</div>
+        <span>热门榜</span>
       </button>
       <button class="nav-item" data-tab="waves">
         <div class="nav-pill">🌊</div>
-        <span>浪型雷达</span>
+        <span>浪型</span>
       </button>
       <button class="nav-item" data-tab="watchlist">
         <div class="nav-pill">★</div>
-        <span>我的自选</span>
+        <span>自选</span>
       </button>
       <button class="nav-item" data-tab="search">
         <div class="nav-pill">⌕</div>
@@ -323,8 +342,11 @@
     const state = {
       data: null,
       items: [],
+      itemMap: new Map(),
       sectors: [],
+      hot: { gainers: [], trending: [], actives: [] },
       tab: 'top',
+      hotSub: 'gainers',
       topPreset: 'ALL',
       topSource: 'ALL',
       topSector: '',
@@ -688,6 +710,100 @@
       `;
     }
 
+    function renderHotCard(h, rank) {
+      const d = state.itemMap.get(h.t);
+      const starred = state.watchlist.has(h.t);
+      const chg = h.chg != null ? h.chg : (d ? d.chg : 0);
+      const chgCls = chg > 0 ? 'c-green' : (chg < 0 ? 'c-red' : '');
+      const rankCls = rank === 1 ? 'rank-1' : (rank === 2 ? 'rank-2' : (rank === 3 ? 'rank-3' : ''));
+      const clickAttr = d
+        ? `onclick="openSheet('${h.t}')"`
+        : `onclick="window.open('${tvUrl(h.t)}', '_blank', 'noopener')"`;
+
+      return `
+        <article class="stock-card" ${clickAttr}>
+          <div class="card-top">
+            <div style="min-width:0;">
+              <div class="ticker-wrap">
+                <span class="rank-badge ${rankCls}">#${rank}</span>
+                <span class="ticker">${h.t}</span>
+                ${d ? `<button class="star-btn ${starred ? 'starred' : ''}" onclick="toggleStar('${h.t}', event)" aria-label="收藏">${starred ? '★' : '☆'}</button>` : ''}
+                ${d && d.sec ? `<span class="pill">${d.sec}</span>` : ''}
+                ${d ? renderThemePills(d.th) : ''}
+              </div>
+              ${h.name ? `<div class="hot-name">${h.name}</div>` : ''}
+              <div class="badges">
+                ${d ? `<span class="pill ${d.wk === '周线多头共振' ? 'p-green' : (d.wk === '周线偏强' ? 'p-cyan' : '')}">${d.wk}</span>` : ''}
+                ${d ? `<span class="pill ${wavePillCls(d.wv)}">${d.wv}</span>` : '<span class="pill">点击查 TradingView ↗</span>'}
+                ${h.mcap > 0 ? `<span class="pill">市值 $${h.mcap}B</span>` : ''}
+                ${h.vol > 0 ? `<span class="pill">成交 ${h.vol}M股</span>` : ''}
+              </div>
+            </div>
+            <div class="price-col">
+              <div class="price">$${Number(h.p || 0).toFixed(2)}</div>
+              <div style="font-size:14px;font-weight:800;margin-top:1px;" class="${chgCls}">${chg >= 0 ? '+' : ''}${Number(chg).toFixed(2)}%</div>
+              ${d ? `<div class="score-badge ${scorePillCls(d.sc)}">${d.sc}分</div>` : ''}
+            </div>
+          </div>
+          ${d ? `
+          <div class="metrics-row">
+            <div class="metric"><span class="lbl">60日RS</span><span class="val ${d.rs > 5 ? 'c-green' : (d.rs < 0 ? 'c-red' : '')}">${d.rs >= 0 ? '+' : ''}${d.rs}%</span></div>
+            <div class="metric"><span class="lbl">日均额</span><span class="val">${fmtDv(d.dv)}</span></div>
+            <div class="metric"><span class="lbl">量比</span><span class="val ${d.v >= 1.3 ? 'c-cyan' : ''}">${d.v.toFixed(2)}x</span></div>
+            <div class="metric"><span class="lbl">2×ATR止损</span><span class="val">${d.spp != null ? d.spp + '%' : '—'}</span></div>
+          </div>` : ''}
+        </article>`;
+    }
+
+    function renderHotTab() {
+      const subs = [
+        ['gainers', '涨幅前20'],
+        ['trending', '热搜焦点'],
+        ['actives', '成交活跃'],
+        ['local', '库内涨幅']
+      ];
+      let rows = [];
+      let desc = '';
+      if (state.hotSub === 'gainers') {
+        rows = state.hot.gainers || [];
+        desc = 'Yahoo 全市场涨幅榜前 20（中大盘标准：市值 ≥ $2B、股价 ≥ $5）';
+      } else if (state.hotSub === 'trending') {
+        rows = state.hot.trending || [];
+        desc = 'Yahoo Finance 美股实时热搜焦点股（已过滤指数与期货）';
+      } else if (state.hotSub === 'actives') {
+        rows = state.hot.actives || [];
+        desc = '全市场当日成交量最活跃前 15 标的';
+      } else {
+        const pool = state.liquidOnly
+          ? state.items.filter(d => (d.dv || 0) >= 10 && d.p >= 5)
+          : state.items;
+        rows = [...pool].sort((a, b) => (b.chg || -999) - (a.chg || -999)).slice(0, 20).map(d => ({
+          t: d.t, name: '', p: d.p, chg: d.chg, vol: 0, mcap: 0
+        }));
+        desc = `本库 ${state.items.length} 只标的当日涨幅前 20（含 IWM 小盘与主题股）`;
+      }
+
+      return `
+        <div class="seg-bar-4">
+          ${subs.map(([id, lbl]) => `<button class="seg-btn ${state.hotSub === id ? 'active' : ''}" onclick="state.hotSub='${id}';render()">${lbl}</button>`).join('')}
+        </div>
+        ${state.hotSub === 'local' ? `
+        <div class="toggle-row">
+          <label class="toggle-lbl">
+            <input type="checkbox" ${state.liquidOnly ? 'checked' : ''} onchange="state.liquidOnly=this.checked;render()" />
+            过滤冷门票 (日额≥$10M &amp; ≥$5)
+          </label>
+        </div>` : ''}
+        <div class="section-meta">
+          <span>${desc}</span>
+          <span><strong>${rows.length}</strong> 只</span>
+        </div>
+        <div class="card-list">
+          ${rows.length ? rows.map((h, i) => renderHotCard(h, i + 1)).join('') : '<div class="empty">今日暂无该榜单数据，请点击右上角 ↻ 刷新</div>'}
+        </div>
+      `;
+    }
+
     function renderWavesTab() {
       const buckets = [
         ['W3', '3浪主升 / 启动', '最强主升浪段', d => /3浪/.test(d.wv), 'var(--green)'],
@@ -886,6 +1002,7 @@
       const main = document.getElementById('mainContent');
       if (!state.data) return;
       if (state.tab === 'top') main.innerHTML = renderTopTab();
+      else if (state.tab === 'hot') main.innerHTML = renderHotTab();
       else if (state.tab === 'waves') main.innerHTML = renderWavesTab();
       else if (state.tab === 'watchlist') main.innerHTML = renderWatchlistTab();
       else main.innerHTML = renderSearchTab();
@@ -898,7 +1015,9 @@
         const json = await res.json();
         state.data = json;
         state.items = json.items || [];
+        state.itemMap = new Map(state.items.map(x => [x.t, x]));
         state.sectors = json.sectors || [];
+        state.hot = json.hot || { gainers: [], trending: [], actives: [] };
         if (state.watchlist.size === 0) loadWatchlist(json.defaultWatchlist);
         document.getElementById('datePill').textContent = json.marketDate;
         document.getElementById('metaLine').textContent = `共 ${json.total} 只 · 更新于 ${json.updatedAt}`;
